@@ -152,7 +152,16 @@ def wrap_lines(text: str, max_chars: int) -> list[str]:
     return [ln for ln in lines if ln.strip()] or [""]
 
 
-def text_filters(proj: dict, scale: float, W: int, H: int, work: Path) -> list[str]:
+def push_expr(proj: dict, H: int, total: float) -> str:
+    """FFmpeg expression (pixels, variable t) for how far the main track is pushed down."""
+    parts = []
+    for S, E, p, ad in M.push_windows(proj, total):
+        e = f"clip(min((t-{fnum(S)})/{fnum(ad)},({fnum(E)}-t)/{fnum(ad)}),0,1)"
+        parts.append(f"{p * H:.1f}*(1-pow(1-{e},2))")
+    return "+".join(parts)
+
+
+def text_filters(proj: dict, scale: float, W: int, H: int, work: Path, push: str = "") -> list[str]:
     out, fonts = [], {}
     for j, t in enumerate(proj["text"]):
         style = {**M.DEFAULT_STYLE, **proj["styles"].get(t.get("style", "caption"), {}), **(t.get("override") or {})}
@@ -175,11 +184,15 @@ def text_filters(proj: dict, scale: float, W: int, H: int, work: Path) -> list[s
             fd = min(0.25, (b - a) / 3)
             alpha = (f":alpha='if(lt(t,{fnum(a + fd)}),(t-{fnum(a)})/{fnum(fd)},"
                      f"if(gt(t,{fnum(b - fd)}),({fnum(b)}-t)/{fnum(fd)},1))'")
+        ride = ""
+        if pos != "top" and push:  # bottom/center text rides down with the pushed main track
+            room = max(0.0, H * 0.95 - (base + block_h))
+            ride = f"+min({room:.1f},{push})"
         for i, line in enumerate(lines):
             tf = work / f"text_{j}_{i}.txt"
             tf.write_text(line, encoding="utf-8")
             f = (f"drawtext=fontfile={fonts[font]}:textfile={tf.name}:expansion=none:fontsize={size}"
-                 f":fontcolor={color(style['color'])}:x=(w-text_w)/2:y={base + i * line_h:.1f}")
+                 f":fontcolor={color(style['color'])}:x=(w-text_w)/2:y='{base + i * line_h:.1f}{ride}'")
             bw = float(style.get("border_width", 0)) * scale
             if bw > 0:
                 f += f":borderw={bw:.1f}:bordercolor={color(style['border_color'])}"
@@ -288,7 +301,7 @@ def build_overlay(o: dict, L: dict, cv: str, n_in: int, inputs: list, graph: lis
         post.append(f"rotate={a}:c=none:ow=rotw({a}):oh=roth({a})")
     anim = o.get("animation", "none")
     ad = min(float(o.get("anim_duration") or 0.3), dur / 3)
-    if anim != "none":
+    if anim == "fade":
         post += [f"fade=t=in:st=0:d={fnum(ad)}:alpha=1", f"fade=t=out:st={fnum(dur - ad)}:d={fnum(ad)}:alpha=1"]
     post.append(f"setpts=PTS+{fnum(S)}/TB")
     graph.append(f"{lab}{','.join(post)}[olf{n}]")
@@ -296,10 +309,13 @@ def build_overlay(o: dict, L: dict, cv: str, n_in: int, inputs: list, graph: lis
     xe, ye = f"{float(o['x']) * W:.1f}-w/2", f"{float(o['y']) * H:.1f}-h/2"
     if anim in SLIDE:
         dx, dy = SLIDE[anim]
-        rest = f"(1-if(lt(t,{fnum(S + ad)}),1-pow(1-(t-{fnum(S)})/{fnum(ad)},2),1))"
+        e = f"clip(min((t-{fnum(S)})/{fnum(ad)},({fnum(E)}-t)/{fnum(ad)}),0,1)"
+        rest = f"pow(1-{e},2)"
         if dx:
             xe += f"+{dx * W:.1f}*{rest}"
-        if dy:
+        if dy and float(o.get("push") or 0) > 0:  # enter from the frame edge, in step with the push
+            ye += f"{'-' if dy < 0 else '+'}({float(o['y']) * H:.1f}+h/2)*{rest}" if dy < 0 else                 f"+({(1 - float(o['y'])) * H:.1f}+h/2)*{rest}"
+        elif dy:
             ye += f"+{dy * H:.1f}*{rest}"
     graph.append(f"{cv}[olf{n}]overlay=x='{xe}':y='{ye}':eof_action=pass"
                  f":enable='between(t,{fnum(S)},{fnum(E)})'[vov{n}]")
@@ -423,8 +439,16 @@ def render(project: str, preview: bool = False, out: str | None = None, log=prin
         apost.append(f"afade=t=out:st={fnum(max(0, total - fo))}:d={fnum(fo)}")
     graph.append(f"{ca}{','.join(apost) or 'anull'}[aout]")
 
+    # ---- push: shift the main track down while a pushing overlay (e.g. top illustration) is on screen
+    push = push_expr(proj, H, total)
+    if push:
+        inputs += ["-f", "lavfi", "-i", f"color=c={color(s.get('background', 'black'))}:s={W}x{H}:r={fps}:d={fnum(total)}"]
+        graph.append(f"[{len(segs) + len(proj['audio'])}:v]setpts=PTS-STARTPTS[pbg];"
+                     f"[pbg]{cv}overlay=x=0:y='{push}':eval=frame:shortest=1[vpush]")
+        cv = "[vpush]"
+
     # ---- overlays (images / videos / colour boxes), in list order = layer order
-    n_in = len(segs) + len(proj["audio"])
+    n_in = len(segs) + len(proj["audio"]) + (1 if push else 0)
     for o in proj["overlay"]:
         for layer in overlay_layers(o, W, H, scale):
             n_in, cv = build_overlay(o, layer, cv, n_in, inputs, graph, W, H, fps, total, work)
@@ -436,7 +460,7 @@ def render(project: str, preview: bool = False, out: str | None = None, log=prin
     if float(s.get("fade_out") or 0) > 0:
         fo = float(s["fade_out"])
         vpost.append(f"fade=t=out:st={fnum(max(0, total - fo))}:d={fnum(fo)}")
-    vpost += text_filters(proj, scale, W, H, work)
+    vpost += text_filters(proj, scale, W, H, work, push)
     vpost.append("format=yuv420p")
     graph.append(f"{cv}{','.join(vpost)}[vout]")
 

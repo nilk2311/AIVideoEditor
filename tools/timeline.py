@@ -38,6 +38,9 @@ OVERLAY_PRESETS = {
     "screenshot": {"x": 0.5, "y": 0.27, "w": 0.86, "h": None, "radius": 24, "border": {"width": 6, "color": "white"},
                    "animation": "slide-down"},
     "sticker": {"x": 0.5, "y": 0.3, "w": 0.32, "h": None, "animation": "slide-up"},
+    # khung minh họa phía trên: video chính bị đẩy xuống cùng lúc để không che mặt người nói
+    "top-illus": {"x": 0.5, "y": 0.19, "w": 1.0, "h": 0.38, "fit": "cover", "animation": "slide-down",
+                  "anim_duration": 0.35, "push": 0.2},
     "pip": {"x": 0.77, "y": 0.2, "w": 0.36, "h": 0.24, "fit": "cover", "radius": 28,
             "border": {"width": 5, "color": "white"}, "animation": "fade"},
 }
@@ -203,6 +206,7 @@ def main():
     p.add_argument("--rotate", type=float, help="độ")
     p.add_argument("--animation", choices=sorted(M.OVERLAY_ANIMS))
     p.add_argument("--anim-duration", type=float)
+    p.add_argument("--push", type=float, help="đẩy video chính xuống (tỉ lệ chiều cao khung) khi overlay hiện")
     p.add_argument("--note", default="")
 
     p = sub.add_parser("remove", help="xóa item theo id")
@@ -322,7 +326,7 @@ def main():
         o = {**copy.deepcopy(M.OVERLAY_DEFAULTS), **copy.deepcopy(OVERLAY_PRESETS.get(a.preset, {}))}
         given = {"in": a.tin, "speed": a.speed, "x": a.x, "y": a.y, "w": a.w, "fit": a.fit, "radius": a.radius,
                  "opacity": a.opacity, "rotate": a.rotate, "animation": a.animation,
-                 "anim_duration": a.anim_duration}
+                 "anim_duration": a.anim_duration, "push": a.push}
         o.update({k: v for k, v in given.items() if v is not None})
         if a.h is not None:
             o["h"] = a.h

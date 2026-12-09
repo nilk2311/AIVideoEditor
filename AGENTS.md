@@ -35,6 +35,7 @@ Luôn dùng Python trong virtualenv:
 | `tools/timeline.py <project> undo` / `history` / `restore N` | Hoàn tác, xem lịch sử, khôi phục revision cũ |
 | `tools/render.py <project> [--preview]` | Render `project.json` → `output/<project>.mp4` (`--preview` = nhanh, độ phân giải thấp) |
 | `tools/frames.py <video> --at 1.5 3.2 ...` | Trích khung hình tại các thời điểm để xem kỹ |
+| `tools/check_faces.py <project>` | Kiểm tra overlay / chữ có che mặt người nói không (dùng `.cache/raw_index/<raw>/faces.json`) |
 
 ## Quy trình theo loại yêu cầu
 
@@ -51,3 +52,5 @@ Luôn dùng Python trong virtualenv:
 5. Mọi thời gian tính bằng **giây** (số thực). `in`/`out` là thời gian trong file nguồn; `start`/`end` của text/audio là thời gian trên timeline thành phẩm.
 6. Sau khi dựng hoặc sửa xong, render `--preview` để kiểm tra lỗi, báo cho người dùng đường dẫn file output và tóm tắt những gì đã làm.
 7. Nếu script lỗi vì thiếu thư viện hoặc FFmpeg, báo cho người dùng, đừng tự cài phần mềm hệ thống.
+8. **Luật cứng: không bao giờ che mặt người đang nói** bằng overlay, sticker hay chữ. `check_faces.py` phải báo OK trước khi render bản cuối.
+9. **Raw thiếu cảnh cho kịch bản → dừng lại đề xuất quay bổ sung** (danh sách cảnh + lời thoại) trước khi dựng, trừ khi người dùng bảo cứ dựng (chi tiết: `workflows/edit-video.md` bước 4b).

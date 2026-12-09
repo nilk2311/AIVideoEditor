@@ -55,8 +55,9 @@ Editor thủ công và bộ render (`tools/render.py`) đều đọc/ghi file n�
       "radius": 0,                // bo góc, px trên khung gốc
       "border": null,             // viền: {"width": 6, "color": "white"}
       "opacity": 1.0, "rotate": 0,
-      "animation": "none",        // none | fade | slide-up | slide-down | slide-left | slide-right (đều có mờ dần vào/ra)
+      "animation": "none",        // none | fade (mờ dần) | slide-up | slide-down | slide-left | slide-right (trượt vào, trượt ra)
       "anim_duration": 0.3,
+      "push": 0.0,                // đẩy video chính xuống (tỉ lệ chiều cao khung) trong lúc overlay hiện; 0 = không đẩy
       "note": ""
     }
   ],
@@ -88,7 +89,13 @@ Editor thủ công và bộ render (`tools/render.py`) đều đọc/ghi file n�
 
 ## Overlay: thứ tự lớp và preset
 
-Thứ tự vẽ: track video chính (đã chỉnh màu) → overlay theo thứ tự trong danh sách → fade đầu/cuối → chữ.
+Thứ tự vẽ: track video chính (đã chỉnh màu) → đẩy xuống theo `push` → overlay theo thứ tự trong danh sách → fade đầu/cuối → chữ.
+
+**Push:** overlay có `push > 0` làm video chính trượt xuống đúng lúc overlay trượt vào (cùng `anim_duration`,
+cùng đường cong ease-out) và trượt lên lại khi overlay ra. Overlay `slide-down` có push sẽ bay vào từ mép trên khung.
+Chữ đặt `position` bottom/center (phụ đề) trượt xuống theo video chính, tối đa tới 95% chiều cao khung;
+chữ `top` đứng yên. Mức push nên vừa đủ để đỉnh đầu người nói nằm ngay dưới khung minh họa
+(thường 0.15-0.25); đẩy quá nhiều sẽ dồn mặt xuống chỗ phụ đề. Kiểm tra bằng `tools/check_faces.py`.
 Đổi lớp bằng `timeline.py <project> move <id> --to <vị trí>`.
 
 `timeline.py <project> add-overlay --preset <tên>` có sẵn các bố cục (tham số khác ghi đè preset):
@@ -101,6 +108,7 @@ Thứ tự vẽ: track video chính (đã chỉnh màu) → overlay theo thứ t
 | `bottom-card` | thẻ bo góc ở nửa dưới (người dẫn trong khung, phía trên là nội dung) |
 | `screenshot` | ảnh chụp màn hình / bài báo, giữ tỉ lệ, viền trắng, bo góc, trượt xuống |
 | `sticker` | ảnh nhỏ (PNG trong suốt), giữ tỉ lệ, trượt lên |
+| `top-illus` | khung minh họa phía trên, cao 0.38 khung, trượt từ mép trên vào, **đẩy video chính xuống 0.2** để không che mặt |
 | `pip` | khung nhỏ ở góc (picture-in-picture) |
 
 Bố cục "người dẫn trong khung bo góc trên nền màu": overlay `color:#...` preset `full` → overlay A-roll preset `bottom-card` → overlay ảnh/video preset `top-card` hoặc `screenshot`.

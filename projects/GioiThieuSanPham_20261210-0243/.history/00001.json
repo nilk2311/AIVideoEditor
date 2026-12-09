@@ -1,0 +1,44 @@
+{
+  "schema": "aive.timeline/1",
+  "revision": 1,
+  "name": "GioiThieuSanPham_20261210-0243",
+  "template": "GioiThieuSanPham",
+  "settings": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "background": "black",
+    "fade_in": 0.0,
+    "fade_out": 0.0,
+    "color": {
+      "brightness": 0.0,
+      "contrast": 1.0,
+      "saturation": 1.0,
+      "gamma": 1.0,
+      "lut": null
+    }
+  },
+  "styles": {
+    "caption": {
+      "font": "Arial",
+      "bold": true,
+      "size": 64,
+      "color": "white",
+      "border_color": "black",
+      "border_width": 4,
+      "box": false,
+      "box_color": "black@0.5",
+      "box_padding": 16,
+      "position": "bottom",
+      "margin": 0.18,
+      "max_chars_per_line": 26,
+      "uppercase": false,
+      "animation": "none"
+    }
+  },
+  "video": [],
+  "overlay": [],
+  "text": [],
+  "audio": [],
+  "updated_at": "2026-12-10T02:43:14"
+}

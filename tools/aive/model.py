@@ -42,7 +42,7 @@ AUDIO_DEFAULTS = {"in": 0.0, "end": None, "volume": 1.0, "fade_in": 0.0, "fade_o
 OVERLAY_DEFAULTS = {
     "in": 0.0, "speed": 1.0, "x": 0.5, "y": 0.5, "w": 1.0, "h": None, "fit": "cover",
     "radius": 0, "border": None, "opacity": 1.0, "rotate": 0.0,
-    "animation": "none", "anim_duration": 0.3, "note": "",
+    "animation": "none", "anim_duration": 0.3, "push": 0.0, "note": "",
 }
 OVERLAY_FITS = {"cover", "contain"}
 OVERLAY_ANIMS = {"none", "fade", "slide-up", "slide-down", "slide-left", "slide-right"}
@@ -286,6 +286,8 @@ def validate(proj: dict, check_files: bool = True) -> tuple[list[str], list[str]
             errors.append(f"{oid}: khối màu cần cả w và h")
         if o.get("fit") not in OVERLAY_FITS:
             errors.append(f"{oid}: fit phải là {sorted(OVERLAY_FITS)}")
+        if not 0 <= float(o.get("push") or 0) <= 0.7:
+            errors.append(f"{oid}: push phải trong 0..0.7 (tỉ lệ chiều cao khung)")
         if o.get("animation") not in OVERLAY_ANIMS:
             errors.append(f"{oid}: animation phải là {sorted(OVERLAY_ANIMS)}")
         if not 0 <= float(o.get("opacity", 1)) <= 1:
@@ -299,3 +301,27 @@ def validate(proj: dict, check_files: bool = True) -> tuple[list[str], list[str]
     if not proj["video"]:
         warnings.append("Timeline chưa có clip nào")
     return errors, warnings
+
+
+def push_windows(proj: dict, total: float | None = None) -> list[tuple[float, float, float, float]]:
+    """(start, end, push fraction, ramp seconds) of every overlay that pushes the main track down."""
+    out = []
+    for o in proj.get("overlay", []):
+        p = float(o.get("push") or 0)
+        if p <= 0:
+            continue
+        S, E = float(o["start"]), float(o["end"])
+        if total is not None:
+            E = min(E, total)
+        if E - S > 0.01:
+            out.append((S, E, p, min(float(o.get("anim_duration") or 0.3), (E - S) / 3)))
+    return out
+
+
+def push_at(proj: dict, t: float) -> float:
+    """How far (fraction of frame height) the main track is pushed down at timeline time t."""
+    tot = 0.0
+    for S, E, p, ad in push_windows(proj):
+        e = max(0.0, min(1.0, (t - S) / ad, (E - t) / ad))
+        tot += p * (1 - (1 - e) ** 2)
+    return tot

@@ -73,9 +73,10 @@ framing:
   punch_in_frequency: "xen kẽ 1.0 ↔ 1.1 ở các jump cut liên tiếp của cùng một cảnh quay"
   broll_fit: "cover nếu B-roll dọc; blur nếu B-roll ngang (quay màn hình máy tính)"
   layouts:                      # overlay, xem preset trong docs/timeline-format.md
-    - name: split-top           # V1: B-roll / ảnh bài báo nửa trên, người dẫn vẫn nói ở nửa dưới
-      preset: top-half
-      when: "nhắc tới tin tức, số liệu, sản phẩm khi người dẫn đang nói; 1.5-4s mỗi lần"
+    - name: illus-top           # V1: khung minh họa phía trên (0.35-0.4 chiều cao), video người dẫn bị đẩy xuống
+      preset: top-illus         # h 0.38, slide-down từ mép trên, push 0.2 (chỉnh để đỉnh đầu nằm ngay dưới khung)
+      when: "đoạn thoại diễn giải thông tin cụ thể / có tính thời sự (quy trình, số liệu, thành phần, tin tức); KHÔNG dùng cho câu hỏi, câu dẫn, lời chào"
+      timing: "vào 1s sau khi đoạn thoại bắt đầu, ở tới hết đoạn thoại đó"
     - name: screenshot          # V1/V3: ảnh chụp bài báo, tweet, giao diện app, viền trắng bo góc
       preset: screenshot
       when: "trích dẫn nguồn, bài báo, tweet; ảnh lấy từ Assets/"
@@ -154,6 +155,22 @@ Khi dựng: **giữ khung sườn và nhịp**, chọn **một màu nhấn** h�
 
 Nếu video raw chỉ có một đoạn quay nói liền mạch: giữ nguyên thứ tự lời nói (đây là kịch bản), chỉ cắt bỏ phần thừa. Không đảo câu nếu làm mất mạch.
 
+## Luật cứng: không che mặt người đang nói
+Overlay, sticker, chữ (kể cả tiêu đề hook, từ khóa, phụ đề) **không bao giờ được che mặt người đang nói**,
+kể cả trong lúc đang trượt vào / ra. Ngoại lệ duy nhất: cảnh chèn full khung (người nói không có trên hình).
+- Khung minh họa phía trên: dùng `push` để đẩy video chính xuống, không đặt đè lên mặt.
+- Tiêu đề hook: phải vừa trong khoảng trống phía trên đỉnh đầu (giảm cỡ chữ / số dòng nếu cần) hoặc dưới cằm.
+- Sau khi dựng, `tools/check_faces.py <project>` phải báo OK trước khi render bản cuối.
+
+## Minh họa: chọn đoạn nào, xuất hiện lúc nào
+- **Đoạn thoại** = một ý trọn vẹn của lời dẫn, ngăn cách bởi khoảng lặng hoặc chuyển ý (thường 1-3 câu).
+  Chia transcript thành các đoạn thoại trước khi lên kịch bản.
+- Chỉ minh họa đoạn thoại **diễn giải một thông tin cụ thể** hoặc có tính thời sự: quy trình sản xuất, thành phần,
+  con số, kết quả, tin tức. Minh họa ở đó làm tăng độ tin cậy. **Không** minh họa câu hỏi mở đầu, câu dẫn, lời chào, lời cảm ơn.
+- Thời điểm: minh họa bay vào **1s sau khi đoạn thoại bắt đầu** và ở tới **hết đoạn thoại** đó.
+- Nội dung minh họa phải khớp đúng điều đang nói. Raw không có cảnh khớp → không chèn cảnh lạ để lấp chỗ;
+  đề xuất quay bổ sung (xem `workflows/edit-video.md`, bước kiểm tra nguyên liệu).
+
 ## Quy tắc chọn cảnh & dựng
 - **Lời nói là xương sống.** Dựng voice track trước (các đoạn A-roll đã cắt bỏ lặng / vấp, đặt nối nhau trên track audio `role: voice`), sau đó mới phủ hình lên.
 - A-roll: cắt jump cut ở mỗi khoảng lặng > 0.3s. Hai đoạn liền nhau cùng góc máy thì đổi `zoom` 1.0 ↔ 1.1 để che vết cắt.
@@ -164,7 +181,7 @@ Nếu video raw chỉ có một đoạn quay nói liền mạch: giữ nguyên t
 
 ## Chữ & phụ đề
 - **Phụ đề** chạy suốt video theo lời nói: chữ trắng đậm, viền đen mảnh, 1-2 dòng, đặt ở khoảng 60-67% chiều cao khung (dưới cằm người dẫn, không che mặt), 4-6 từ mỗi lần. **Bắt buộc soát lại chính tả** phụ đề sau `captions.py`: Whisper nghe sai tên riêng và từ tiếng Anh (vd "Chatchivity" → "ChatGPT", "do dẹt" → "giao diện"). Sửa bằng `timeline.py set <id> text="..."`.
-- **Tiêu đề hook**: 2 tầng (dòng nhỏ "Có thể" + dòng lớn "bạn chưa biết!"), đặt ở 1/4 trên khung, hiện 1-3s đầu. Dùng 2 text item: role `hook` cho dòng lớn, `keyword` (cỡ nhỏ hơn) cho dòng nhỏ.
+- **Tiêu đề hook**: 2 tầng (dòng nhỏ "Có thể" + dòng lớn "bạn chưa biết!"), đặt ở phần trên khung, hiện 1-3s đầu. Dùng 2 text item: role `hook` cho dòng lớn, `keyword` (cỡ nhỏ hơn) cho dòng nhỏ. Nếu khoảng trống trên đầu người dẫn hẹp (cận mặt), gộp thành 1 khối 2 dòng cỡ ~80 cho vừa, không để đè lên mũ / trán.
 - **Từ khóa nhấn / nhãn bước**: 1-3 từ khóa mỗi 5-10 giây, màu nhấn, ở phần trên khung hoặc giữa khung khi đang là A-roll. Khi có phụ đề cùng lúc thì không đặt trùng vị trí.
 - Chữ xuất hiện đồng bộ với đúng lúc từ đó được nói.
 
@@ -185,7 +202,7 @@ Nếu video raw chỉ có một đoạn quay nói liền mạch: giữ nguyên t
 - **GioiThieuSanPham3 (87s, edit video với Claude):** 13 shot, 8 cắt/phút; người dẫn đặt trong khung bo góc ở nửa dưới, nửa trên là quay màn hình trên nền kem. Hook có các thẻ video nghiêng hai bên. Chữ serif nghiêng cam đào. Kết bằng thẻ "follow mình" mờ.
 
 ## Bố cục overlay
-- **split-top** (V1): `add-overlay --source <B-roll> --in <giây> --start S --end E --preset top-half`. Phụ đề vẫn ở ~62% chiều cao nên nằm trên nửa người dẫn, không che B-roll.
+- **illus-top** (V1): `add-overlay --source <B-roll> --in <giây> --start S --end E --preset top-illus`. Khung cao 0.38, video người dẫn trượt xuống cùng lúc (push), phụ đề trượt theo. B-roll dọc bị cắt thành dải ngang: chọn vùng cắt có chủ thể, hoặc dựng sẵn clip minh họa 1080x730 vào `Assets/` (ghép nhiều cảnh ngắn, quay chậm, zoom ảnh tĩnh).
 - **screenshot** (V1, V3): ảnh bài báo / tweet / giao diện trong `Assets/`, `--preset screenshot`. Có thể đặt trên A-roll hoặc trên nền `presenter-card`.
 - **presenter-card** (V3): 3 lớp theo thứ tự: `color:#F6E7DA --preset full` (nền; đổi màu theo màu nhấn), A-roll `--preset bottom-card` với `--in` khớp voice track để môi khớp tiếng, nội dung `--preset top-card` hoặc `screenshot`. Track video chính bên dưới có thể là A-roll bất kỳ (bị che hoàn toàn).
 - **sticker** (V2): PNG nền trong suốt, `--preset sticker`, có thể `--rotate -10` cho vui mắt, đặt ở 1/4 trên hoặc cạnh người dẫn, 1.5-3s.
