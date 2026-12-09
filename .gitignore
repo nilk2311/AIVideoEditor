@@ -1,0 +1,22 @@
+.venv/
+__pycache__/
+.cache/
+output/
+
+# Media (lớn, không đưa vào git)
+preferences/*
+!preferences/.gitkeep
+RawVideos/*
+!RawVideos/.gitkeep
+Music/*
+!Music/.gitkeep
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.m4a
+*.mp3
+*.wav
+
+editor/node_modules/
+editor/dist/

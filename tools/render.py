@@ -1,0 +1,350 @@
+"""Render projects/<name>/project.json → output/<name>.mp4 with FFmpeg.
+
+Usage:
+    python tools/render.py <project> [--preview] [--out file.mp4]
+
+Each clip is first rendered to a normalised segment (cached by content hash, so re-rendering after a
+small edit only redoes the clips that changed); segments are then joined with transitions, and text,
+music and global colour/fades are applied in a final pass.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+from aive import CACHE, OUTPUT
+from aive import model as M
+from aive.ffmpeg import FFmpegError, ffmpeg_version, probe, run
+from aive.fonts import resolve_font
+
+
+def even(x: float) -> int:
+    return max(2, int(round(x / 2)) * 2)
+
+
+def fnum(x: float) -> str:
+    return f"{x:.4f}".rstrip("0").rstrip(".") if x else "0"
+
+
+def color(c: str) -> str:
+    c = str(c).strip()
+    if c.startswith("#"):
+        alpha = ""
+        if "@" in c:
+            c, alpha = c.split("@", 1)
+            alpha = "@" + alpha
+        return "0x" + c[1:] + alpha
+    return c
+
+
+def atempo_chain(speed: float) -> list[str]:
+    out = []
+    while speed > 2.0:
+        out.append("atempo=2.0")
+        speed /= 2.0
+    while speed < 0.5:
+        out.append("atempo=0.5")
+        speed /= 0.5
+    if abs(speed - 1.0) > 1e-6:
+        out.append(f"atempo={speed:.6f}")
+    return out
+
+
+def eq_filter(c: dict | None) -> str | None:
+    if not c:
+        return None
+    b, ct, s, g = (float(c.get(k, d)) for k, d in
+                   (("brightness", 0), ("contrast", 1), ("saturation", 1), ("gamma", 1)))
+    if (b, ct, s, g) == (0, 1, 1, 1):
+        return None
+    return f"eq=brightness={b}:contrast={ct}:saturation={s}:gamma={g}"
+
+
+# ------------------------------------------------------------------ segments
+
+def render_segment(row: dict, W: int, H: int, fps: float, bg: str, preview: bool, work: Path) -> Path:
+    c = row["clip"]
+    src = M.resolve_media(c["source"])
+    st = src.stat()
+    nframes = M.frames(M.clip_duration(c), fps)
+    dur = nframes / fps
+    key_data = {k: c.get(k) for k in ("source", "in", "out", "speed", "volume", "fit", "zoom", "anchor", "color")}
+    key_data.update(W=W, H=H, fps=fps, bg=bg, preview=preview, mtime=st.st_mtime, size=st.st_size, v=3)
+    key = hashlib.sha1(json.dumps(key_data, sort_keys=True).encode()).hexdigest()[:16]
+    out = work / f"seg_{key}.mkv"
+    if out.exists():
+        return out
+
+    info = probe(src)
+    speed = float(c.get("speed", 1.0))
+    volume = float(c.get("volume", 1.0))
+    src_len = float(c["out"]) - float(c["in"])
+    args = ["-ss", fnum(float(c["in"])), "-t", fnum(src_len), "-i", str(src)]
+    use_src_audio = info.has_audio and volume > 0
+    if not use_src_audio:
+        args += ["-f", "lavfi", "-t", fnum(dur), "-i", "anullsrc=r=48000:cl=stereo"]
+
+    pre = f"setpts=(PTS-STARTPTS)/{speed}" if speed != 1 else "setpts=PTS-STARTPTS"
+    fit = c.get("fit", "cover")
+    if fit == "cover":
+        z = max(1.0, float(c.get("zoom", 1.0)))
+        sw, sh = even(W * z), even(H * z)
+        x, y = "(iw-ow)/2", "(ih-oh)/2"
+        anchor = c.get("anchor", "center")
+        if anchor == "top":
+            y = "0"
+        elif anchor == "bottom":
+            y = "ih-oh"
+        elif anchor == "left":
+            x = "0"
+        elif anchor == "right":
+            x = "iw-ow"
+        vgraph = (f"[0:v]{pre},scale={sw}:{sh}:force_original_aspect_ratio=increase,"
+                  f"crop={W}:{H}:{x}:{y}[vf]")
+    elif fit == "contain":
+        vgraph = (f"[0:v]{pre},scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                  f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color={color(bg)}[vf]")
+    else:  # blur
+        r = max(4, min(W, H) // 40)
+        vgraph = (f"[0:v]{pre},split[a][b];"
+                  f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur={r}:2[bgv];"
+                  f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2[fgv];"
+                  f"[bgv][fgv]overlay=(W-w)/2:(H-h)/2[vf]")
+    post = ["setsar=1", f"fps={fps}"]
+    if (e := eq_filter(c.get("color"))):
+        post.append(e)
+    post += ["format=yuv420p", "tpad=stop_mode=clone:stop_duration=2"]
+    vgraph += f";[vf]{','.join(post)}[v]"
+
+    if use_src_audio:
+        af = ["asetpts=PTS-STARTPTS", *atempo_chain(speed)]
+        if volume != 1:
+            af.append(f"volume={volume}")
+        af += ["aresample=48000", "aformat=channel_layouts=stereo", "apad"]
+        agraph = f"[0:a]{','.join(af)}[a]"
+    else:
+        agraph = "[1:a]anull[a]"
+
+    args += ["-filter_complex", f"{vgraph};{agraph}", "-map", "[v]", "-map", "[a]",
+             "-frames:v", str(nframes), "-t", fnum(dur),
+             "-c:v", "libx264", "-preset", "ultrafast" if preview else "veryfast",
+             "-crf", "26" if preview else "16", "-pix_fmt", "yuv420p",
+             "-c:a", "pcm_s16le", str(out)]
+    tmp = out.with_suffix(".part.mkv")
+    args[-1] = str(tmp)
+    run(args)
+    tmp.replace(out)
+    return out
+
+
+# ------------------------------------------------------------------ text
+
+def wrap_lines(text: str, max_chars: int) -> list[str]:
+    lines = []
+    for para in str(text).split("\n"):
+        lines += textwrap.wrap(para, max_chars) if max_chars and len(para) > max_chars else [para]
+    return [ln for ln in lines if ln.strip()] or [""]
+
+
+def text_filters(proj: dict, scale: float, W: int, H: int, work: Path) -> list[str]:
+    out, fonts = [], {}
+    for j, t in enumerate(proj["text"]):
+        style = {**M.DEFAULT_STYLE, **proj["styles"].get(t.get("style", "caption"), {}), **(t.get("override") or {})}
+        font = resolve_font(style["font"], bool(style["bold"]))
+        if font not in fonts:
+            local = work / f"font_{len(fonts)}{Path(font).suffix.lower()}"
+            shutil.copyfile(font, local)
+            fonts[font] = local.name
+        size = max(8, int(round(float(style["size"]) * scale)))
+        txt = str(t["text"]).upper() if style.get("uppercase") else str(t["text"])
+        lines = wrap_lines(txt, int(style.get("max_chars_per_line") or 0))
+        line_h = size * 1.25
+        block_h = line_h * len(lines)
+        pos, margin = style.get("position", "bottom"), float(style.get("margin", 0.15))
+        base = H * margin if pos == "top" else (H - block_h) / 2 if pos == "center" else H - H * margin - block_h
+        a, b = float(t["start"]), float(t["end"])
+        enable = f"enable='between(t,{fnum(a)},{fnum(b)})'"
+        alpha = ""
+        if style.get("animation") == "fade":
+            fd = min(0.25, (b - a) / 3)
+            alpha = (f":alpha='if(lt(t,{fnum(a + fd)}),(t-{fnum(a)})/{fnum(fd)},"
+                     f"if(gt(t,{fnum(b - fd)}),({fnum(b)}-t)/{fnum(fd)},1))'")
+        for i, line in enumerate(lines):
+            tf = work / f"text_{j}_{i}.txt"
+            tf.write_text(line, encoding="utf-8")
+            f = (f"drawtext=fontfile={fonts[font]}:textfile={tf.name}:expansion=none:fontsize={size}"
+                 f":fontcolor={color(style['color'])}:x=(w-text_w)/2:y={base + i * line_h:.1f}")
+            bw = float(style.get("border_width", 0)) * scale
+            if bw > 0:
+                f += f":borderw={bw:.1f}:bordercolor={color(style['border_color'])}"
+            if style.get("box"):
+                f += f":box=1:boxcolor={color(style['box_color'])}:boxborderw={int(float(style['box_padding']) * scale)}"
+            out.append(f + ":" + enable + alpha)
+    return out
+
+
+# ------------------------------------------------------------------ main render
+
+def render(project: str, preview: bool = False, out: str | None = None, log=print) -> Path:
+    path = M.project_path(project)
+    proj = M.normalize(M.load(path))
+    errors, warnings = M.validate(proj)
+    for w in warnings:
+        log(f"  cảnh báo: {w}")
+    if errors:
+        raise M.TimelineError("Timeline lỗi:\n  - " + "\n  - ".join(errors))
+    if not proj["video"]:
+        raise M.TimelineError("Timeline chưa có clip nào")
+
+    s = proj["settings"]
+    scale = 0.5 if preview else 1.0
+    W, H, fps = even(s["width"] * scale), even(s["height"] * scale), float(s["fps"])
+    name = proj.get("name") or path.parent.name
+    work = CACHE / "render" / path.parent.name / ("preview" if preview else "full")
+    work.mkdir(parents=True, exist_ok=True)
+    rows, total = M.layout(proj)
+
+    t0 = time.time()
+    segs = []
+    for i, r in enumerate(rows, 1):
+        log(f"  [{i}/{len(rows)}] clip {r['clip']['id']} ({r['dur']:.2f}s)")
+        segs.append(render_segment(r, W, H, fps, s.get("background", "black"), preview, work))
+    used = {p.name for p in segs}
+    for old in work.glob("seg_*.mkv"):
+        if old.name not in used:
+            old.unlink(missing_ok=True)
+
+    # ---- join segments: groups of hard cuts are concatenated, groups are chained with xfade
+    groups: list[dict] = []
+    for i, r in enumerate(rows):
+        tr = r["clip"].get("transition")
+        if i == 0 or not tr:
+            if not groups:
+                groups.append({"idx": [i], "tr": None})
+            elif tr is None:
+                groups[-1]["idx"].append(i)
+            else:
+                groups.append({"idx": [i], "tr": tr})
+        else:
+            groups.append({"idx": [i], "tr": tr})
+
+    # normalise timebases: concat outputs AVTB, so give every input AVTB too (xfade requires a match)
+    graph: list[str] = [f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS[sv{i}]" for i in range(len(segs))]
+    labels = []
+    for g, grp in enumerate(groups):
+        idx = grp["idx"]
+        dur = sum(rows[i]["dur"] for i in idx)
+        if len(idx) == 1:
+            labels.append((f"[sv{idx[0]}]", f"[{idx[0]}:a]", dur))
+        else:
+            ins = "".join(f"[sv{i}][{i}:a]" for i in idx)
+            graph.append(f"{ins}concat=n={len(idx)}:v=1:a=1[gv{g}][ga{g}]")
+            labels.append((f"[gv{g}]", f"[ga{g}]", dur))
+    cv, ca, cdur = labels[0]
+    for g in range(1, len(groups)):
+        tv, ta, tdur = labels[g]
+        first = groups[g]["idx"][0]
+        d = rows[first]["overlap"]
+        graph.append(f"{cv}{tv}xfade=transition={groups[g]['tr']['type']}:duration={fnum(d)}"
+                     f":offset={fnum(cdur - d)}[xv{g}]")
+        graph.append(f"{ca}{ta}acrossfade=d={fnum(d)}[xa{g}]")
+        cv, ca, cdur = f"[xv{g}]", f"[xa{g}]", cdur + tdur - d
+
+    # ---- video post: colour, LUT, fades, text
+    vpost = []
+    if (e := eq_filter(s.get("color"))):
+        vpost.append(e)
+    lut = (s.get("color") or {}).get("lut")
+    if lut:
+        lut_src = M.resolve_media(lut)
+        shutil.copyfile(lut_src, work / f"lut{lut_src.suffix.lower()}")
+        vpost.append(f"lut3d=file=lut{lut_src.suffix.lower()}")
+    if float(s.get("fade_in") or 0) > 0:
+        vpost.append(f"fade=t=in:st=0:d={fnum(float(s['fade_in']))}")
+    if float(s.get("fade_out") or 0) > 0:
+        fo = float(s["fade_out"])
+        vpost.append(f"fade=t=out:st={fnum(max(0, total - fo))}:d={fnum(fo)}")
+    vpost += text_filters(proj, scale, W, H, work)
+    vpost.append("format=yuv420p")
+    graph.append(f"{cv}{','.join(vpost)}[vout]")
+
+    # ---- audio: main + music/sfx
+    inputs = [arg for p in segs for arg in ("-i", str(p))]
+    mix = [ca]
+    for j, a in enumerate(proj["audio"]):
+        k = len(segs) + j
+        src = M.resolve_media(a["source"])
+        if a.get("loop"):
+            inputs += ["-stream_loop", "-1"]
+        inputs += ["-i", str(src)]
+        start = float(a["start"])
+        end = float(a["end"]) if a.get("end") is not None else total
+        length = max(0.05, min(end, total) - start)
+        if not a.get("loop"):
+            length = min(length, max(0.05, probe(src).duration - float(a.get("in", 0))))
+        af = [f"atrim=start={fnum(float(a.get('in', 0)))}:duration={fnum(length)}", "asetpts=PTS-STARTPTS",
+              "aresample=48000", "aformat=channel_layouts=stereo", f"volume={float(a.get('volume', 1))}"]
+        if float(a.get("fade_in") or 0) > 0:
+            af.append(f"afade=t=in:st=0:d={fnum(float(a['fade_in']))}")
+        if float(a.get("fade_out") or 0) > 0:
+            fo = float(a["fade_out"])
+            af.append(f"afade=t=out:st={fnum(max(0, length - fo))}:d={fnum(fo)}")
+        ms = int(round(start * 1000))
+        if ms > 0:
+            af.append(f"adelay=delays={ms}:all=1")
+        graph.append(f"[{k}:a]{','.join(af)}[m{j}]")
+        mix.append(f"[m{j}]")
+    apost = []
+    if len(mix) > 1:
+        graph.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0[amx]")
+        ca = "[amx]"
+    if float(s.get("fade_in") or 0) > 0:
+        apost.append(f"afade=t=in:st=0:d={fnum(float(s['fade_in']))}")
+    if float(s.get("fade_out") or 0) > 0:
+        fo = float(s["fade_out"])
+        apost.append(f"afade=t=out:st={fnum(max(0, total - fo))}:d={fnum(fo)}")
+    graph.append(f"{ca}{','.join(apost) or 'anull'}[aout]")
+
+    graph_file = work / "graph.txt"
+    graph_file.write_text(";\n".join(graph), encoding="utf-8")
+    gflag = ["-/filter_complex", graph_file.name] if ffmpeg_version() >= (7, 0) else \
+        ["-filter_complex_script", graph_file.name]
+
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    out_path = Path(out) if out else OUTPUT / (f"{name}_preview.mp4" if preview else f"{name}.mp4")
+    out_path = out_path.resolve()
+    tmp = out_path.with_name(out_path.stem + ".part.mp4")
+    log(f"  ghép {len(segs)} clip, {len(proj['text'])} text, {len(proj['audio'])} audio → {out_path.name}")
+    run(inputs + gflag + [
+        "-map", "[vout]", "-map", "[aout]", "-t", fnum(total),
+        "-c:v", "libx264", "-preset", "ultrafast" if preview else "medium",
+        "-crf", "28" if preview else "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)], cwd=work)
+    tmp.replace(out_path)
+    log(f"Xong: {out_path}  ({total:.2f}s, {W}x{H}, {time.time() - t0:.1f}s render)")
+    return out_path
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Render project.json thành video")
+    ap.add_argument("project", help="tên project (projects/<tên>) hoặc đường dẫn project.json")
+    ap.add_argument("--preview", action="store_true", help="render nhanh, độ phân giải 50%%")
+    ap.add_argument("--out", help="đường dẫn file output (.mp4)")
+    a = ap.parse_args()
+    try:
+        render(a.project, a.preview, a.out)
+    except (M.TimelineError, FFmpegError, FileNotFoundError) as e:
+        print(f"LỖI: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    main()

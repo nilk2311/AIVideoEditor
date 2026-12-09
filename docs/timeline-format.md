@@ -1,0 +1,78 @@
+# Định dạng Timeline (`projects/<tên>/project.json`)
+
+`project.json` là **nguồn dữ liệu duy nhất** của một sản phẩm video. AI (qua `tools/timeline.py`),
+Editor thủ công và bộ render (`tools/render.py`) đều đọc/ghi file này.
+
+```jsonc
+{
+  "schema": "aive.timeline/1",
+  "revision": 12,                 // tăng 1 sau mỗi lần ghi — dùng để phát hiện sửa chồng chéo
+  "name": "demo",
+  "template": "VlogNhanh",        // tên template đã dùng (tham khảo)
+  "settings": {
+    "width": 1080, "height": 1920, "fps": 30,
+    "background": "black",        // màu nền khi fit=contain
+    "fade_in": 0,                 // giây, fade từ đen ở đầu video
+    "fade_out": 0.5,              // giây, fade về đen ở cuối video
+    "color": { "brightness": 0, "contrast": 1, "saturation": 1, "gamma": 1, "lut": null }
+  },
+  "styles": {                     // kiểu chữ dùng lại cho text
+    "caption": {
+      "font": "Arial", "bold": true, "size": 64,
+      "color": "white", "border_color": "black", "border_width": 4,
+      "box": false, "box_color": "black@0.5", "box_padding": 16,
+      "position": "bottom",       // top | center | bottom
+      "margin": 0.18,             // khoảng cách tới mép (tỉ lệ chiều cao) cho top/bottom
+      "max_chars_per_line": 26,   // tự xuống dòng
+      "uppercase": false,
+      "animation": "none"         // none | fade
+    }
+  },
+  "video": [                      // track chính, các clip nối tiếp nhau theo thứ tự
+    {
+      "id": "v1",
+      "source": "RawVideos/a.mp4",
+      "in": 3.2, "out": 5.8,      // giây trong file nguồn
+      "speed": 1.0,               // 2.0 = nhanh gấp đôi
+      "volume": 1.0,              // âm thanh gốc của clip, 0 = tắt
+      "fit": "cover",             // cover (cắt cho đầy khung) | contain (viền nền) | blur (nền mờ)
+      "zoom": 1.0,                // >1 = phóng to (punch-in), chỉ với cover
+      "anchor": "center",         // vùng giữ lại khi crop: center | top | bottom | left | right
+      "transition": null,         // chuyển cảnh TỪ clip trước VÀO clip này: {"type": "fade", "duration": 0.3}
+      "color": null,              // chỉnh màu riêng clip: {"brightness": 0.05, "saturation": 1.2}
+      "note": "hook"              // ghi chú: thuộc phân đoạn nào của template
+    }
+  ],
+  "text": [                       // chữ / phụ đề, thời gian theo timeline thành phẩm
+    { "id": "t1", "text": "Câu mở đầu", "start": 0.0, "end": 2.4, "style": "caption", "override": { "size": 80 } }
+  ],
+  "audio": [                      // nhạc nền / SFX, thời gian theo timeline thành phẩm
+    { "id": "a1", "source": "Music/bg.mp3", "in": 0, "start": 0, "end": null,
+      "volume": 0.3, "fade_in": 0.5, "fade_out": 1.0, "loop": false }
+  ]
+}
+```
+
+## Quy tắc thời gian
+
+- Độ dài clip trên timeline = `(out - in) / speed`.
+- Clip có `transition` sẽ **chồng lên** cuối clip trước `transition.duration` giây, nên tổng thời lượng
+  = tổng độ dài clip − tổng thời lượng chuyển cảnh.
+- `transition.duration` phải nhỏ hơn độ dài của cả hai clip liền kề.
+- `end: null` của audio = chạy tới hết video.
+
+## Loại chuyển cảnh (`transition.type`)
+
+`fade`, `fadeblack`, `fadewhite`, `dissolve`, `wipeleft`, `wiperight`, `wipeup`, `wipedown`,
+`slideleft`, `slideright`, `slideup`, `slidedown`, `smoothleft`, `smoothright`, `smoothup`, `smoothdown`,
+`circleopen`, `circleclose`, `radial`, `pixelize`, `zoomin`, `hblur`, `distance`
+(là các hiệu ứng `xfade` của FFmpeg). Không có `transition` = cắt thẳng (hard cut).
+
+## Màu
+
+`color` nhận: `white`, `black`, `#RRGGBB`, và độ trong suốt dạng `black@0.5`.
+
+## Font
+
+`font` là tên font đã cài trên máy (`Arial`, `Segoe UI`, `Tahoma`...) hoặc đường dẫn tới file `.ttf`.
+Font tự thêm có thể đặt vào thư mục `fonts/`. Font phải hỗ trợ tiếng Việt.

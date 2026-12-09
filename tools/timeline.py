@@ -1,0 +1,359 @@
+"""Create / inspect / edit a project timeline (projects/<name>/project.json).
+
+Examples:
+    timeline.py demo init --aspect 9:16 --template VlogNhanh
+    timeline.py demo add-clip --source RawVideos/a.mp4 --in 3.2 --out 5.8 --note hook
+    timeline.py demo add-clip --source RawVideos/b.mp4 --in 0 --out 2 --transition fade:0.3
+    timeline.py demo add-text --text "Xin chào" --start 0 --end 2
+    timeline.py demo split v2 --at 1.0 --timeline
+    timeline.py demo trim v1 --end-delta -0.5
+    timeline.py demo set v1 speed=1.5 zoom=1.2 transition=none color.saturation=1.2
+    timeline.py demo set-setting fade_out=0.5 styles.caption.size=72
+    timeline.py demo import draft.json         # thay toàn bộ timeline bằng bản nháp
+    timeline.py demo show
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import sys
+
+from aive import model as M
+from aive.ffmpeg import probe
+
+ASPECTS = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080), "4:5": (1080, 1350)}
+
+
+def parse_value(v: str):
+    try:
+        return json.loads(v)
+    except json.JSONDecodeError:
+        return v
+
+
+def set_path(obj: dict, dotted: str, value):
+    keys = dotted.split(".")
+    for k in keys[:-1]:
+        if obj.get(k) is None:
+            obj[k] = {}
+        obj = obj[k]
+    obj[keys[-1]] = value
+
+
+def fmt(t: float) -> str:
+    return f"{t:6.2f}"
+
+
+def show(proj: dict, as_json: bool = False):
+    if as_json:
+        print(json.dumps(proj, ensure_ascii=False, indent=2))
+        return
+    rows, total = M.layout(proj)
+    s = proj["settings"]
+    print(f"Project: {proj.get('name')}  | template: {proj.get('template')}  | revision: {proj.get('revision')}")
+    print(f"Khung: {s['width']}x{s['height']} @{s['fps']}fps | tổng: {total:.2f}s | "
+          f"fade_in {s.get('fade_in')} fade_out {s.get('fade_out')} | color {s.get('color')}")
+    print(f"\nVIDEO ({len(rows)} clip)  [start-end trên timeline | nguồn in-out]")
+    for i, r in enumerate(rows):
+        c = r["clip"]
+        extra = []
+        if c.get("speed", 1) != 1:
+            extra.append(f"speed={c['speed']}")
+        if c.get("volume", 1) != 1:
+            extra.append(f"vol={c['volume']}")
+        if c.get("fit") != "cover":
+            extra.append(f"fit={c['fit']}")
+        if c.get("zoom", 1) != 1:
+            extra.append(f"zoom={c['zoom']}")
+        if c.get("transition"):
+            extra.append(f"tr={c['transition']['type']}:{c['transition']['duration']}")
+        if c.get("color"):
+            extra.append(f"color={c['color']}")
+        print(f" {i:>2} {c['id']:<5}{fmt(r['start'])}-{fmt(r['end'])} ({r['dur']:.2f}s) | "
+              f"{c['source']} {c['in']:.2f}-{c['out']:.2f} {' '.join(extra)}"
+              f"{'  # ' + c['note'] if c.get('note') else ''}")
+    print(f"\nTEXT ({len(proj['text'])})")
+    for t in sorted(proj["text"], key=lambda x: x["start"]):
+        ov = f" override={t['override']}" if t.get("override") else ""
+        print(f"    {t['id']:<5}{fmt(t['start'])}-{fmt(t['end'])} [{t['style']}] {t['text']!r}{ov}")
+    print(f"\nAUDIO ({len(proj['audio'])})")
+    for a in proj["audio"]:
+        print(f"    {a['id']:<5}start {a['start']} end {a['end']} | {a['source']} in={a.get('in', 0)} "
+              f"vol={a['volume']} fade {a['fade_in']}/{a['fade_out']}{' loop' if a.get('loop') else ''}")
+    print(f"\nSTYLES: {', '.join(proj['styles'])}")
+
+
+def clip_at_timeline(proj: dict, t: float):
+    rows, _ = M.layout(proj)
+    for r in rows:
+        if r["start"] <= t < r["end"]:
+            return r
+    raise M.TimelineError(f"Không có clip nào ở thời điểm {t}s")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("project", help="tên project hoặc đường dẫn project.json")
+    ap.add_argument("--expect-revision", type=int, help="từ chối ghi nếu revision hiện tại khác số này")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("init", help="tạo project mới")
+    p.add_argument("--aspect", choices=list(ASPECTS), default="9:16")
+    p.add_argument("--width", type=int)
+    p.add_argument("--height", type=int)
+    p.add_argument("--fps", type=float, default=30)
+    p.add_argument("--template")
+    p.add_argument("--force", action="store_true", help="ghi đè nếu đã có")
+
+    p = sub.add_parser("show", help="xem timeline")
+    p.add_argument("--json", action="store_true")
+    sub.add_parser("validate", help="kiểm tra lỗi")
+
+    p = sub.add_parser("add-clip", help="thêm clip vào track video")
+    p.add_argument("--source", required=True)
+    p.add_argument("--in", dest="tin", type=float, required=True)
+    p.add_argument("--out", dest="tout", type=float, required=True)
+    p.add_argument("--at", type=int, help="vị trí chèn (mặc định: cuối)")
+    p.add_argument("--speed", type=float, default=1.0)
+    p.add_argument("--volume", type=float, default=1.0)
+    p.add_argument("--fit", choices=sorted(M.FITS), default="cover")
+    p.add_argument("--zoom", type=float, default=1.0)
+    p.add_argument("--anchor", choices=sorted(M.ANCHORS), default="center")
+    p.add_argument("--transition", help="vd fade:0.3 (chuyển cảnh từ clip trước vào clip này)")
+    p.add_argument("--note", default="")
+
+    p = sub.add_parser("add-text", help="thêm chữ/phụ đề")
+    p.add_argument("--text", required=True)
+    p.add_argument("--start", type=float, required=True)
+    p.add_argument("--end", type=float, required=True)
+    p.add_argument("--style", default="caption")
+    p.add_argument("--set", nargs="*", default=[], metavar="KEY=VAL", help="override style, vd size=80")
+
+    p = sub.add_parser("add-audio", help="thêm nhạc nền / SFX")
+    p.add_argument("--source", required=True)
+    p.add_argument("--start", type=float, default=0.0)
+    p.add_argument("--end", type=float)
+    p.add_argument("--in", dest="tin", type=float, default=0.0)
+    p.add_argument("--volume", type=float, default=0.3)
+    p.add_argument("--fade-in", type=float, default=0.0)
+    p.add_argument("--fade-out", type=float, default=1.0)
+    p.add_argument("--loop", action="store_true")
+
+    p = sub.add_parser("remove", help="xóa item theo id")
+    p.add_argument("ids", nargs="+")
+
+    p = sub.add_parser("trim", help="cắt đầu/cuối clip (giây nguồn)")
+    p.add_argument("id")
+    p.add_argument("--in", dest="tin", type=float, help="đặt in mới")
+    p.add_argument("--out", dest="tout", type=float, help="đặt out mới")
+    p.add_argument("--start-delta", type=float, help="cộng vào in (dương = cắt bớt đầu)")
+    p.add_argument("--end-delta", type=float, help="cộng vào out (âm = cắt bớt cuối)")
+
+    p = sub.add_parser("split", help="tách clip làm 2")
+    p.add_argument("id", nargs="?", help="id clip (bỏ trống nếu dùng --timeline)")
+    p.add_argument("--at", type=float, required=True, help="thời điểm tách (giây nguồn, hoặc timeline nếu --timeline)")
+    p.add_argument("--timeline", action="store_true", help="--at là thời gian trên timeline")
+
+    p = sub.add_parser("move", help="đổi vị trí clip")
+    p.add_argument("id")
+    p.add_argument("--to", type=int, required=True)
+
+    p = sub.add_parser("shift", help="dời text/audio theo thời gian")
+    p.add_argument("ids", nargs="+")
+    p.add_argument("--by", type=float, required=True)
+
+    p = sub.add_parser("set", help="đổi thuộc tính item: set v1 speed=1.5 transition=fade:0.3")
+    p.add_argument("id")
+    p.add_argument("pairs", nargs="+", metavar="KEY=VAL")
+
+    p = sub.add_parser("set-setting", help="đổi settings/styles: fade_out=0.5 styles.caption.size=72")
+    p.add_argument("pairs", nargs="+", metavar="KEY=VAL")
+
+    p = sub.add_parser("import", help="thay timeline bằng file JSON nháp (giữ name, cộng revision)")
+    p.add_argument("file")
+
+    sub.add_parser("history", help="liệt kê các revision đã lưu")
+    sub.add_parser("undo", help="quay về revision ngay trước (lưu thành revision mới)")
+    p = sub.add_parser("restore", help="khôi phục một revision cũ (lưu thành revision mới)")
+    p.add_argument("rev", type=int)
+
+    a = ap.parse_args()
+    path = M.project_path(a.project)
+
+    if a.cmd == "init":
+        if path.exists() and not a.force:
+            raise M.TimelineError(f"Project đã tồn tại: {path} (dùng --force để ghi đè)")
+        w, h = ASPECTS[a.aspect]
+        proj = M.new_project(path.parent.name, a.width or w, a.height or h, a.fps, a.template)
+        M.save(path, proj)
+        print(f"Đã tạo {path}")
+        return
+
+    proj = M.normalize(M.load(path))
+    rev = proj.get("revision", 0)
+    if a.expect_revision is not None and a.expect_revision != rev:
+        raise M.TimelineError(f"revision hiện tại là {rev}, không phải {a.expect_revision}. Đọc lại rồi sửa.")
+
+    if a.cmd == "show":
+        show(proj, a.json)
+        return
+    if a.cmd == "validate":
+        errors, warnings = M.validate(proj)
+        for w in warnings:
+            print(f"cảnh báo: {w}")
+        for e in errors:
+            print(f"LỖI: {e}")
+        print("OK" if not errors else f"{len(errors)} lỗi")
+        sys.exit(1 if errors else 0)
+
+    hist = path.parent / ".history"
+    if a.cmd == "history":
+        for f in sorted(hist.glob("*.json")) if hist.exists() else []:
+            h = json.loads(f.read_text(encoding="utf-8"))
+            _, tot = M.layout(M.normalize(h))
+            print(f"rev {h.get('revision'):>4}  {h.get('updated_at', '')}  {len(h['video'])} clip, "
+                  f"{len(h['text'])} text, {tot:.2f}s")
+        print(f"rev {rev:>4}  (hiện tại)")
+        return
+
+    msg = ""
+    if a.cmd in ("undo", "restore"):
+        target = rev - 1 if a.cmd == "undo" else a.rev
+        f = hist / f"{target:05d}.json"
+        if not f.exists():
+            raise M.TimelineError(f"Không còn lưu revision {target} (xem: timeline.py {a.project} history)")
+        proj = M.normalize(json.loads(f.read_text(encoding="utf-8")))
+        proj["revision"] = rev
+        msg = f"Khôi phục trạng thái revision {target}"
+    elif a.cmd == "add-clip":
+        probe(M.resolve_media(a.source))  # fail early if unreadable
+        clip = {"id": M._next_id(proj["video"], "v"), "source": a.source.replace("\\", "/"),
+                "in": a.tin, "out": a.tout, "speed": a.speed, "volume": a.volume, "fit": a.fit,
+                "zoom": a.zoom, "anchor": a.anchor, "transition": M.parse_transition(a.transition),
+                "color": None, "note": a.note}
+        proj["video"].insert(a.at if a.at is not None else len(proj["video"]), clip)
+        msg = f"Thêm clip {clip['id']}"
+    elif a.cmd == "add-text":
+        override = {}
+        for kv in a.set:
+            k, _, v = kv.partition("=")
+            override[k] = parse_value(v)
+        t = {"id": M._next_id(proj["text"], "t"), "text": a.text, "start": a.start, "end": a.end,
+             "style": a.style, "override": override}
+        proj["text"].append(t)
+        msg = f"Thêm text {t['id']}"
+    elif a.cmd == "add-audio":
+        probe(M.resolve_media(a.source))
+        au = {"id": M._next_id(proj["audio"], "a"), "source": a.source.replace("\\", "/"), "in": a.tin,
+              "start": a.start, "end": a.end, "volume": a.volume, "fade_in": a.fade_in,
+              "fade_out": a.fade_out, "loop": a.loop}
+        proj["audio"].append(au)
+        msg = f"Thêm audio {au['id']}"
+    elif a.cmd == "remove":
+        for i in a.ids:
+            key, idx, _ = M.find(proj, i)
+            proj[key].pop(idx)
+        msg = f"Đã xóa {', '.join(a.ids)}"
+    elif a.cmd == "trim":
+        key, _, c = M.find(proj, a.id)
+        if key != "video":
+            raise M.TimelineError("trim chỉ dùng cho clip video; text/audio dùng set start=/end=")
+        if a.tin is not None:
+            c["in"] = a.tin
+        if a.tout is not None:
+            c["out"] = a.tout
+        if a.start_delta:
+            c["in"] = round(float(c["in"]) + a.start_delta, 4)
+        if a.end_delta:
+            c["out"] = round(float(c["out"]) + a.end_delta, 4)
+        msg = f"{a.id}: in={c['in']} out={c['out']}"
+    elif a.cmd == "split":
+        if a.timeline:
+            r = clip_at_timeline(proj, a.at) if not a.id else next(
+                x for x in M.layout(proj)[0] if x["clip"]["id"] == a.id)
+            c = r["clip"]
+            src_t = float(c["in"]) + (a.at - r["start"]) * float(c.get("speed", 1))
+        else:
+            if not a.id:
+                raise M.TimelineError("cần id clip khi không dùng --timeline")
+            _, _, c = M.find(proj, a.id)
+            src_t = a.at
+        if not float(c["in"]) < src_t < float(c["out"]):
+            raise M.TimelineError(f"Điểm tách {src_t:.2f}s nằm ngoài clip {c['id']} ({c['in']}-{c['out']})")
+        idx = proj["video"].index(c)
+        c2 = copy.deepcopy(c)
+        c2["id"] = M._next_id(proj["video"], "v")
+        c2["in"], c2["transition"] = round(src_t, 4), None
+        c["out"] = round(src_t, 4)
+        proj["video"].insert(idx + 1, c2)
+        msg = f"Tách {c['id']} → {c['id']} + {c2['id']} tại {src_t:.2f}s nguồn"
+    elif a.cmd == "move":
+        key, idx, c = M.find(proj, a.id)
+        if key != "video":
+            raise M.TimelineError("move chỉ dùng cho clip video; text/audio dùng shift")
+        proj["video"].pop(idx)
+        proj["video"].insert(max(0, min(a.to, len(proj["video"]))), c)
+        msg = f"Chuyển {a.id} tới vị trí {a.to}"
+    elif a.cmd == "shift":
+        for i in a.ids:
+            key, _, it = M.find(proj, i)
+            if key == "video":
+                raise M.TimelineError("shift dùng cho text/audio; clip video dùng move/trim")
+            it["start"] = round(max(0.0, float(it["start"]) + a.by), 4)
+            if it.get("end") is not None:
+                it["end"] = round(float(it["end"]) + a.by, 4)
+        msg = f"Dời {', '.join(a.ids)} {a.by:+}s"
+    elif a.cmd == "set":
+        _, _, it = M.find(proj, a.id)
+        for kv in a.pairs:
+            k, _, v = kv.partition("=")
+            if k == "transition":
+                val = M.parse_transition(v)
+            elif k in ("text", "source", "note", "style", "id"):
+                val = v[1:-1] if len(v) > 1 and v[0] == v[-1] == '"' else v
+            else:
+                val = parse_value(v)
+            set_path(it, k, val)
+        msg = f"{a.id}: {', '.join(a.pairs)}"
+    elif a.cmd == "set-setting":
+        for kv in a.pairs:
+            k, _, v = kv.partition("=")
+            if k.startswith("styles."):
+                set_path(proj, k, parse_value(v))
+            else:
+                set_path(proj["settings"], k.removeprefix("settings."), parse_value(v))
+        msg = f"settings: {', '.join(a.pairs)}"
+    elif a.cmd == "import":
+        with open(a.file, encoding="utf-8") as f:
+            draft = json.load(f)
+        name = proj.get("name")
+        draft["revision"] = rev
+        draft.setdefault("name", name)
+        for c in draft.get("video", []):
+            c["transition"] = M.parse_transition(c.get("transition"))
+        proj = M.normalize(draft)
+        msg = f"Import {a.file}"
+
+    M.normalize(proj)
+    errors, warnings = M.validate(proj)
+    if errors:
+        print("Không lưu vì timeline sẽ bị lỗi:")
+        for e in errors:
+            print(f"  LỖI: {e}")
+        sys.exit(1)
+    M.save(path, proj, expect_revision=rev)
+    for w in warnings:
+        print(f"cảnh báo: {w}")
+    _, total = M.layout(proj)
+    print(f"{msg} | revision {proj['revision']} | tổng {total:.2f}s")
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    try:
+        main()
+    except (M.TimelineError, FileNotFoundError) as e:
+        print(f"LỖI: {e}", file=sys.stderr)
+        sys.exit(1)

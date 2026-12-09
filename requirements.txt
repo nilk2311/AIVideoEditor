@@ -1,0 +1,11 @@
+# Core
+numpy
+opencv-python
+Pillow
+scenedetect[opencv]>=0.6.4
+# Fallback FFmpeg binary (used only if ffmpeg is not on PATH)
+imageio-ffmpeg
+
+# Optional but recommended
+faster-whisper      # transcript (speech-to-text), runs locally
+librosa             # BPM / beat detection
