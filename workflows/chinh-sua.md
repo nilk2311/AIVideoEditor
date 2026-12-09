@@ -27,6 +27,11 @@
    | Nhạc nhỏ lại | `set a1 volume=0.15` |
    | Thay cảnh | xem `.cache/raw_index/*/notes.md` và `summary.md` để chọn đoạn khác → `set v3 source=RawVideos/B.mp4 in=12.0 out=14.5` |
    | Làm lại phụ đề | `tools\captions.py <project>` |
+   | Chèn B-roll nửa trên khung | `add-overlay --source RawVideos/B.mp4 --in 12 --start 5 --end 9 --preset top-half` |
+   | Chèn ảnh chụp / bài báo | `add-overlay --source Assets/bao.png --start 5 --end 8 --preset screenshot` |
+   | Thêm sticker / logo | `add-overlay --source Assets/logo.png --start 0 --end 2 --preset sticker --x 0.8 --y 0.15` |
+   | Dời / to nhỏ / bo góc overlay | `set o2 y=0.3 w=0.7 radius=40 border=6:white animation=fade` |
+   | Đưa overlay lên trên / xuống dưới | `move o2 --to 0` (0 = lớp dưới cùng) |
 4. **Thực hiện** bằng `tools\timeline.py <project> ...`. Gặp lỗi `revision` (người dùng vừa sửa trên Editor): chạy lại `show` rồi làm lại.
 5. **Kiểm tra**: nếu cần nhìn kết quả: `render.py <project> --preview` (chỉ render lại các clip đã đổi, nhanh), rồi `frames.py` quanh vùng vừa sửa.
 6. **Báo lại ngắn gọn**: đã đổi gì (id, thời gian). Editor đang mở sẽ tự tải lại.

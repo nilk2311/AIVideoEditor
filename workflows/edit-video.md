@@ -32,6 +32,8 @@ Tên project mặc định: `<TênTemplate>_<yyyymmdd-HHMM>`.
    ```
    `import` sẽ kiểm tra lỗi (in/out vượt độ dài nguồn, chuyển cảnh quá dài...) và từ chối lưu nếu sai; sửa nháp rồi import lại.
    - Mỗi clip ghi `note` = tên phân đoạn (hook/body/outro...).
+   - Nếu template có `audio.voice_track: true` (lời nói liên tục dưới B-roll): đặt các đoạn lời nói vào `audio` với `"role": "voice"` (nối tiếp nhau trên timeline), cho mọi clip video `volume: 0`. Clip A-roll phải có `in` khớp với đoạn voice cùng thời điểm để môi khớp tiếng.
+   - B-roll đè lên A-roll (chia khung, thẻ bo góc, ảnh chụp, sticker): đặt trong `overlay` theo `framing.layouts` của template (xem preset trong `docs/timeline-format.md`). Ảnh, sticker, logo lấy từ `Assets/`; thiếu thì báo người dùng, không tự tải.
 6. **Phụ đề** (nếu `text.captions.enabled` và `source: speech`):
    ```
    .venv\Scripts\python tools\captions.py <project> --words <words_per_caption>

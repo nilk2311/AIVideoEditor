@@ -37,7 +37,17 @@ CLIP_DEFAULTS = {
     "transition": None, "color": None, "note": "",
 }
 TEXT_DEFAULTS = {"style": "caption", "override": {}}
-AUDIO_DEFAULTS = {"in": 0.0, "end": None, "volume": 1.0, "fade_in": 0.0, "fade_out": 0.0, "loop": False}
+AUDIO_DEFAULTS = {"in": 0.0, "end": None, "volume": 1.0, "fade_in": 0.0, "fade_out": 0.0, "loop": False,
+                  "role": "music"}
+OVERLAY_DEFAULTS = {
+    "in": 0.0, "speed": 1.0, "x": 0.5, "y": 0.5, "w": 1.0, "h": None, "fit": "cover",
+    "radius": 0, "border": None, "opacity": 1.0, "rotate": 0.0,
+    "animation": "none", "anim_duration": 0.3, "note": "",
+}
+OVERLAY_FITS = {"cover", "contain"}
+OVERLAY_ANIMS = {"none", "fade", "slide-up", "slide-down", "slide-left", "slide-right"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+TRACKS = ("video", "overlay", "text", "audio")
 
 
 class TimelineError(ValueError):
@@ -56,7 +66,7 @@ def new_project(name: str, width=1080, height=1920, fps=30, template: str | None
             "color": {"brightness": 0.0, "contrast": 1.0, "saturation": 1.0, "gamma": 1.0, "lut": None},
         },
         "styles": {"caption": dict(DEFAULT_STYLE)},
-        "video": [], "text": [], "audio": [],
+        "video": [], "overlay": [], "text": [], "audio": [],
     }
 
 
@@ -128,8 +138,8 @@ def normalize(proj: dict) -> dict:
     for st in proj["styles"].values():
         for k, v in DEFAULT_STYLE.items():
             st.setdefault(k, v)
-    for key, prefix, defaults in (("video", "v", CLIP_DEFAULTS), ("text", "t", TEXT_DEFAULTS),
-                                  ("audio", "a", AUDIO_DEFAULTS)):
+    for key, prefix, defaults in (("video", "v", CLIP_DEFAULTS), ("overlay", "o", OVERLAY_DEFAULTS),
+                                  ("text", "t", TEXT_DEFAULTS), ("audio", "a", AUDIO_DEFAULTS)):
         items = proj.setdefault(key, [])
         for it in items:
             for k, v in defaults.items():
@@ -176,8 +186,8 @@ def layout(proj: dict) -> tuple[list[dict], float]:
 
 
 def find(proj: dict, item_id: str) -> tuple[str, int, dict]:
-    for key in ("video", "text", "audio"):
-        for i, it in enumerate(proj[key]):
+    for key in TRACKS:
+        for i, it in enumerate(proj.get(key, [])):
             if it.get("id") == item_id:
                 return key, i, it
     raise TimelineError(f"Không có item id={item_id}")
@@ -207,7 +217,7 @@ def validate(proj: dict, check_files: bool = True) -> tuple[list[str], list[str]
         return durations[src]
 
     ids = set()
-    for key in ("video", "text", "audio"):
+    for key in TRACKS:
         for it in proj[key]:
             if it["id"] in ids:
                 errors.append(f"Trùng id: {it['id']}")
@@ -256,6 +266,30 @@ def validate(proj: dict, check_files: bool = True) -> tuple[list[str], list[str]
     for st_name, st in proj["styles"].items():
         if st.get("position") not in POSITIONS:
             errors.append(f"styles.{st_name}.position phải là {sorted(POSITIONS)}")
+
+    for o in proj["overlay"]:
+        oid = o["id"]
+        src = str(o.get("source", ""))
+        if not src.startswith("color:") and check_files:
+            if Path(src).suffix.lower() in IMAGE_EXT:
+                if not resolve_media(src).exists():
+                    errors.append(f"Không tìm thấy file: {src}")
+            else:
+                src_duration(src)
+        if float(o["end"]) <= float(o["start"]):
+            errors.append(f"{oid}: end phải > start")
+        if float(o["start"]) >= total:
+            warnings.append(f"{oid}: bắt đầu sau khi video đã hết ({total:.2f}s)")
+        if float(o.get("w") or 0) <= 0 or (o.get("h") is not None and float(o["h"]) <= 0):
+            errors.append(f"{oid}: w/h phải > 0")
+        if src.startswith("color:") and o.get("h") is None:
+            errors.append(f"{oid}: khối màu cần cả w và h")
+        if o.get("fit") not in OVERLAY_FITS:
+            errors.append(f"{oid}: fit phải là {sorted(OVERLAY_FITS)}")
+        if o.get("animation") not in OVERLAY_ANIMS:
+            errors.append(f"{oid}: animation phải là {sorted(OVERLAY_ANIMS)}")
+        if not 0 <= float(o.get("opacity", 1)) <= 1:
+            errors.append(f"{oid}: opacity trong khoảng 0-1")
 
     for a in proj["audio"]:
         if check_files:

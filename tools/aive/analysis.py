@@ -118,11 +118,20 @@ def transcribe(path: Path, work: Path, model_name: str = "small", language: str 
         from faster_whisper import WhisperModel
     except ImportError:
         return {"available": False, "reason": "chưa cài faster-whisper"}
+    # Pass decoded samples instead of a path: faster-whisper's own decoder (PyAV) breaks on newer PyAV.
+    import soundfile as sf
+
+    audio, sr = sf.read(str(wav), dtype="float32")
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    if sr != 16000:
+        return {"available": False, "reason": f"wav phải là 16 kHz (đang {sr})"}
     model = None
+    last = None
     for device, ctype in (("cuda", "float16"), ("cpu", "int8")):
         try:
             model = WhisperModel(model_name, device=device, compute_type=ctype)
-            segs, info = model.transcribe(str(wav), language=language, word_timestamps=True, vad_filter=True)
+            segs, info = model.transcribe(audio, language=language, word_timestamps=True, vad_filter=True)
             segments = []
             for s in segs:  # generator: errors (e.g. missing CUDA DLLs) surface here
                 segments.append({

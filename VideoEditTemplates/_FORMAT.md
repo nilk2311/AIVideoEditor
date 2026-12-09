@@ -66,6 +66,9 @@ framing:
   fit: cover                                         # cover | contain | blur
   punch_in_zoom: 1.15                                # zoom cắt nhảy cho cảnh nói chuyện, 1 = không dùng
   punch_in_frequency: "mỗi 2-3 câu nói"
+  layouts:                                           # bố cục overlay hay dùng (preset trong docs/timeline-format.md)
+    - {name: split, preset: top-half, when: "B-roll minh họa trong khi người dẫn vẫn nói"}
+    - {name: sticker, preset: sticker, when: "nhắc tên sản phẩm / logo"}
 
 text:
   captions:
@@ -136,3 +139,4 @@ Những yếu tố trong video mẫu mà tool chưa làm được (vd sticker đ
 | `transitions.others` | `transition` của từng clip |
 | `audio.original_volume`, `music.volume` | `volume` của clip / của audio |
 | `structure[].segment` | `note` của clip |
+| `framing.layouts` | các mục trong `overlay` (dùng preset của `timeline.py add-overlay`) |

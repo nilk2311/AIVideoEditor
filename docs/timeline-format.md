@@ -43,12 +43,30 @@ Editor thủ công và bộ render (`tools/render.py`) đều đọc/ghi file n�
       "note": "hook"              // ghi chú: thuộc phân đoạn nào của template
     }
   ],
+  "overlay": [                    // lớp đè lên video chính (dưới chữ); phần tử sau đè lên phần tử trước
+    {
+      "id": "o1",
+      "source": "RawVideos/screen.mp4", // video, ảnh (.png có nền trong suốt, .jpg...) hoặc "color:#F6E7DA" (khối màu)
+      "start": 3.0, "end": 8.0,   // giây trên timeline
+      "in": 12.0, "speed": 1.0,   // chỉ với video nguồn
+      "x": 0.5, "y": 0.25,        // TÂM của lớp, tỉ lệ khung (0-1)
+      "w": 1.0, "h": 0.5,         // kích thước, tỉ lệ khung; h = null → giữ tỉ lệ của nguồn
+      "fit": "cover",             // khi có cả w và h: cover (cắt cho đầy) | contain (vừa trong khung, nền trong suốt)
+      "radius": 0,                // bo góc, px trên khung gốc
+      "border": null,             // viền: {"width": 6, "color": "white"}
+      "opacity": 1.0, "rotate": 0,
+      "animation": "none",        // none | fade | slide-up | slide-down | slide-left | slide-right (đều có mờ dần vào/ra)
+      "anim_duration": 0.3,
+      "note": ""
+    }
+  ],
   "text": [                       // chữ / phụ đề, thời gian theo timeline thành phẩm
     { "id": "t1", "text": "Câu mở đầu", "start": 0.0, "end": 2.4, "style": "caption", "override": { "size": 80 } }
   ],
   "audio": [                      // nhạc nền / SFX, thời gian theo timeline thành phẩm
     { "id": "a1", "source": "Music/bg.mp3", "in": 0, "start": 0, "end": null,
-      "volume": 0.3, "fade_in": 0.5, "fade_out": 1.0, "loop": false }
+      "volume": 0.3, "fade_in": 0.5, "fade_out": 1.0, "loop": false,
+      "role": "music" }           // music | voice | sfx — "voice" = lời thoại, captions.py lấy phụ đề từ đây
   ]
 }
 ```
@@ -67,6 +85,28 @@ Editor thủ công và bộ render (`tools/render.py`) đều đọc/ghi file n�
 `slideleft`, `slideright`, `slideup`, `slidedown`, `smoothleft`, `smoothright`, `smoothup`, `smoothdown`,
 `circleopen`, `circleclose`, `radial`, `pixelize`, `zoomin`, `hblur`, `distance`
 (là các hiệu ứng `xfade` của FFmpeg). Không có `transition` = cắt thẳng (hard cut).
+
+## Overlay: thứ tự lớp và preset
+
+Thứ tự vẽ: track video chính (đã chỉnh màu) → overlay theo thứ tự trong danh sách → fade đầu/cuối → chữ.
+Đổi lớp bằng `timeline.py <project> move <id> --to <vị trí>`.
+
+`timeline.py <project> add-overlay --preset <tên>` có sẵn các bố cục (tham số khác ghi đè preset):
+
+| preset | bố cục |
+|---|---|
+| `full` | phủ toàn khung |
+| `top-half` / `bottom-half` | chia đôi khung: nửa trên / nửa dưới |
+| `top-card` | thẻ bo góc ở phần trên (B-roll phía trên người dẫn) |
+| `bottom-card` | thẻ bo góc ở nửa dưới (người dẫn trong khung, phía trên là nội dung) |
+| `screenshot` | ảnh chụp màn hình / bài báo, giữ tỉ lệ, viền trắng, bo góc, trượt xuống |
+| `sticker` | ảnh nhỏ (PNG trong suốt), giữ tỉ lệ, trượt lên |
+| `pip` | khung nhỏ ở góc (picture-in-picture) |
+
+Bố cục "người dẫn trong khung bo góc trên nền màu": overlay `color:#...` preset `full` → overlay A-roll preset `bottom-card` → overlay ảnh/video preset `top-card` hoặc `screenshot`.
+Tiếng của overlay video không được dùng; lời thoại đặt ở track audio (`role: voice`).
+
+Ảnh, sticker, logo đặt trong thư mục `Assets/`.
 
 ## Màu
 

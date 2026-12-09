@@ -5,6 +5,8 @@ Examples:
     timeline.py demo add-clip --source RawVideos/a.mp4 --in 3.2 --out 5.8 --note hook
     timeline.py demo add-clip --source RawVideos/b.mp4 --in 0 --out 2 --transition fade:0.3
     timeline.py demo add-text --text "Xin chào" --start 0 --end 2
+    timeline.py demo add-overlay --source RawVideos/screen.mp4 --start 3 --end 8 --preset top-half
+    timeline.py demo add-overlay --source Assets/logo.png --start 0 --end 2 --preset sticker --y 0.2
     timeline.py demo split v2 --at 1.0 --timeline
     timeline.py demo trim v1 --end-delta -0.5
     timeline.py demo set v1 speed=1.5 zoom=1.2 transition=none color.saturation=1.2
@@ -23,6 +25,31 @@ from aive import model as M
 from aive.ffmpeg import probe
 
 ASPECTS = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080), "4:5": (1080, 1350)}
+
+# geometry presets for overlays (x, y = centre; w, h = fraction of the frame)
+OVERLAY_PRESETS = {
+    "full": {"x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0, "fit": "cover"},
+    "top-half": {"x": 0.5, "y": 0.25, "w": 1.0, "h": 0.5, "fit": "cover"},
+    "bottom-half": {"x": 0.5, "y": 0.75, "w": 1.0, "h": 0.5, "fit": "cover"},
+    "top-card": {"x": 0.5, "y": 0.24, "w": 0.9, "h": 0.34, "fit": "cover", "radius": 36,
+                 "animation": "slide-down"},
+    "bottom-card": {"x": 0.5, "y": 0.74, "w": 0.84, "h": 0.4, "fit": "cover", "radius": 44,
+                    "animation": "slide-up"},
+    "screenshot": {"x": 0.5, "y": 0.27, "w": 0.86, "h": None, "radius": 24, "border": {"width": 6, "color": "white"},
+                   "animation": "slide-down"},
+    "sticker": {"x": 0.5, "y": 0.3, "w": 0.32, "h": None, "animation": "slide-up"},
+    "pip": {"x": 0.77, "y": 0.2, "w": 0.36, "h": 0.24, "fit": "cover", "radius": 28,
+            "border": {"width": 5, "color": "white"}, "animation": "fade"},
+}
+
+
+def parse_border(s: str | None):
+    if s in (None, "", "none", "0"):
+        return None
+    if isinstance(s, dict):
+        return s
+    w, _, c = str(s).partition(":")
+    return {"width": float(w), "color": c or "white"}
 
 
 def parse_value(v: str):
@@ -73,6 +100,22 @@ def show(proj: dict, as_json: bool = False):
         print(f" {i:>2} {c['id']:<5}{fmt(r['start'])}-{fmt(r['end'])} ({r['dur']:.2f}s) | "
               f"{c['source']} {c['in']:.2f}-{c['out']:.2f} {' '.join(extra)}"
               f"{'  # ' + c['note'] if c.get('note') else ''}")
+    print(f"\nOVERLAY ({len(proj['overlay'])})  [lớp sau đè lên lớp trước]")
+    for o in proj["overlay"]:
+        geo = f"x={o['x']} y={o['y']} w={o['w']} h={o['h']}"
+        extra = [f"fit={o['fit']}"] if o.get("h") is not None else []
+        for k in ("radius", "rotate"):
+            if o.get(k):
+                extra.append(f"{k}={o[k]}")
+        if o.get("border"):
+            extra.append(f"border={o['border']}")
+        if float(o.get("opacity", 1)) != 1:
+            extra.append(f"opacity={o['opacity']}")
+        if o.get("animation") != "none":
+            extra.append(f"anim={o['animation']}")
+        src = o["source"] + (f" in={o['in']}" if o.get("in") else "")
+        print(f"    {o['id']:<5}{fmt(o['start'])}-{fmt(o['end'])} | {src} | {geo} {' '.join(extra)}"
+              f"{'  # ' + o['note'] if o.get('note') else ''}")
     print(f"\nTEXT ({len(proj['text'])})")
     for t in sorted(proj["text"], key=lambda x: x["start"]):
         ov = f" override={t['override']}" if t.get("override") else ""
@@ -139,6 +182,28 @@ def main():
     p.add_argument("--fade-in", type=float, default=0.0)
     p.add_argument("--fade-out", type=float, default=1.0)
     p.add_argument("--loop", action="store_true")
+    p.add_argument("--role", choices=["music", "voice", "sfx"], default="music",
+                   help="voice = lời thoại (captions.py sẽ tạo phụ đề từ track này)")
+
+    p = sub.add_parser("add-overlay", help="đè ảnh / video / khối màu lên video (chia khung, khung bo góc, sticker)")
+    p.add_argument("--source", required=True, help="file ảnh/video, hoặc color:#RRGGBB (khối màu)")
+    p.add_argument("--start", type=float, required=True, help="giây trên timeline")
+    p.add_argument("--end", type=float, required=True)
+    p.add_argument("--preset", choices=sorted(OVERLAY_PRESETS), help="bộ vị trí dựng sẵn (tham số khác ghi đè)")
+    p.add_argument("--in", dest="tin", type=float, help="giây bắt đầu trong video nguồn")
+    p.add_argument("--speed", type=float)
+    p.add_argument("--x", type=float, help="tâm theo chiều ngang, 0-1")
+    p.add_argument("--y", type=float, help="tâm theo chiều dọc, 0-1")
+    p.add_argument("--w", type=float, help="rộng, tỉ lệ khung (1 = full)")
+    p.add_argument("--h", type=float, help="cao, tỉ lệ khung (bỏ trống = giữ tỉ lệ nguồn)")
+    p.add_argument("--fit", choices=sorted(M.OVERLAY_FITS))
+    p.add_argument("--radius", type=float, help="bo góc (px trên khung 1080)")
+    p.add_argument("--border", help="viền, vd 6:white")
+    p.add_argument("--opacity", type=float)
+    p.add_argument("--rotate", type=float, help="độ")
+    p.add_argument("--animation", choices=sorted(M.OVERLAY_ANIMS))
+    p.add_argument("--anim-duration", type=float)
+    p.add_argument("--note", default="")
 
     p = sub.add_parser("remove", help="xóa item theo id")
     p.add_argument("ids", nargs="+")
@@ -155,11 +220,11 @@ def main():
     p.add_argument("--at", type=float, required=True, help="thời điểm tách (giây nguồn, hoặc timeline nếu --timeline)")
     p.add_argument("--timeline", action="store_true", help="--at là thời gian trên timeline")
 
-    p = sub.add_parser("move", help="đổi vị trí clip")
+    p = sub.add_parser("move", help="đổi thứ tự clip video / lớp overlay")
     p.add_argument("id")
     p.add_argument("--to", type=int, required=True)
 
-    p = sub.add_parser("shift", help="dời text/audio theo thời gian")
+    p = sub.add_parser("shift", help="dời text/overlay/audio theo thời gian")
     p.add_argument("ids", nargs="+")
     p.add_argument("--by", type=float, required=True)
 
@@ -247,9 +312,25 @@ def main():
         probe(M.resolve_media(a.source))
         au = {"id": M._next_id(proj["audio"], "a"), "source": a.source.replace("\\", "/"), "in": a.tin,
               "start": a.start, "end": a.end, "volume": a.volume, "fade_in": a.fade_in,
-              "fade_out": a.fade_out, "loop": a.loop}
+              "fade_out": a.fade_out, "loop": a.loop, "role": a.role}
         proj["audio"].append(au)
         msg = f"Thêm audio {au['id']}"
+    elif a.cmd == "add-overlay":
+        src = a.source.replace("\\", "/")
+        if not src.startswith("color:") and M.Path(src).suffix.lower() not in M.IMAGE_EXT:
+            probe(M.resolve_media(src))
+        o = {**copy.deepcopy(M.OVERLAY_DEFAULTS), **copy.deepcopy(OVERLAY_PRESETS.get(a.preset, {}))}
+        given = {"in": a.tin, "speed": a.speed, "x": a.x, "y": a.y, "w": a.w, "fit": a.fit, "radius": a.radius,
+                 "opacity": a.opacity, "rotate": a.rotate, "animation": a.animation,
+                 "anim_duration": a.anim_duration}
+        o.update({k: v for k, v in given.items() if v is not None})
+        if a.h is not None:
+            o["h"] = a.h
+        if a.border is not None:
+            o["border"] = parse_border(a.border)
+        o.update(id=M._next_id(proj["overlay"], "o"), source=src, start=a.start, end=a.end, note=a.note)
+        proj["overlay"].append(o)
+        msg = f"Thêm overlay {o['id']}"
     elif a.cmd == "remove":
         for i in a.ids:
             key, idx, _ = M.find(proj, i)
@@ -290,10 +371,10 @@ def main():
         msg = f"Tách {c['id']} → {c['id']} + {c2['id']} tại {src_t:.2f}s nguồn"
     elif a.cmd == "move":
         key, idx, c = M.find(proj, a.id)
-        if key != "video":
-            raise M.TimelineError("move chỉ dùng cho clip video; text/audio dùng shift")
-        proj["video"].pop(idx)
-        proj["video"].insert(max(0, min(a.to, len(proj["video"]))), c)
+        if key not in ("video", "overlay"):
+            raise M.TimelineError("move dùng cho clip video (thứ tự) và overlay (lớp); text/audio dùng shift")
+        proj[key].pop(idx)
+        proj[key].insert(max(0, min(a.to, len(proj[key]))), c)
         msg = f"Chuyển {a.id} tới vị trí {a.to}"
     elif a.cmd == "shift":
         for i in a.ids:
@@ -310,6 +391,8 @@ def main():
             k, _, v = kv.partition("=")
             if k == "transition":
                 val = M.parse_transition(v)
+            elif k == "border":
+                val = parse_border(v)
             elif k in ("text", "source", "note", "style", "id"):
                 val = v[1:-1] if len(v) > 1 and v[0] == v[-1] == '"' else v
             else:

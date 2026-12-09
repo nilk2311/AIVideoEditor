@@ -20,3 +20,5 @@ Music/*
 
 editor/node_modules/
 editor/dist/
+Assets/*
+!Assets/.gitkeep

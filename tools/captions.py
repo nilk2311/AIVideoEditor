@@ -1,5 +1,8 @@
 """Auto-generate captions (phụ đề) from the transcripts of the clips on the timeline.
 
+If the timeline has audio items with "role": "voice", captions come from those (voice-over / A-roll
+speech kept continuous under B-roll cutaways); otherwise from the clips with volume > 0.
+
 Requires the sources to be indexed first (index_raw.py, with transcript). Existing auto captions
 (text items with "auto": "caption") are replaced; hand-made text items are kept.
 
@@ -47,22 +50,31 @@ def main():
     added, missing = 0, set()
     if not a.clear:
         rows, total = M.layout(proj)
-        for r in rows:
-            c = r["clip"]
-            if float(c.get("volume", 1)) <= 0:
-                continue
-            words = load_words(c["source"])
+        # spans of speech on the timeline: (source, src_in, src_out, speed, tl_start, visible_from, tl_end)
+        voice = [x for x in proj["audio"] if x.get("role") == "voice"]
+        spans = []
+        if voice:  # a dedicated voice track exists → captions come from it, not from the clips
+            for v in voice:
+                end = float(v["end"]) if v.get("end") is not None else total
+                vin = float(v.get("in", 0))
+                spans.append((v["source"], vin, vin + end - float(v["start"]), 1.0, float(v["start"]),
+                              float(v["start"]), end))
+        else:
+            for r in rows:
+                c = r["clip"]
+                if float(c.get("volume", 1)) > 0:
+                    spans.append((c["source"], float(c["in"]), float(c["out"]), float(c.get("speed", 1)),
+                                  r["start"], r["start"] + r["overlap"], r["end"]))
+        for source, cin, cout, sp, tl_start, vis_a, tl_end in spans:
+            words = load_words(source)
             if words is None:
-                missing.add(c["source"])
+                missing.add(source)
                 continue
-            sp, cin, cout = float(c.get("speed", 1)), float(c["in"]), float(c["out"])
-            # visible part of the clip (after the overlap with the previous clip)
-            vis_a = r["start"] + r["overlap"]
             ws = []
             for w in words:
                 if w["s"] >= cin and w["e"] <= cout + 0.05:
-                    ts = r["start"] + (w["s"] - cin) / sp
-                    te = r["start"] + (min(w["e"], cout) - cin) / sp
+                    ts = tl_start + (w["s"] - cin) / sp
+                    te = tl_start + (min(w["e"], cout) - cin) / sp
                     if ts >= vis_a - 0.05:
                         ws.append({"w": w["w"], "s": ts, "e": te})
             chunk: list[dict] = []
@@ -72,7 +84,7 @@ def main():
                 if chunk:
                     proj["text"].append({
                         "id": M._next_id(proj["text"], "t"), "text": " ".join(x["w"] for x in chunk),
-                        "start": round(chunk[0]["s"], 3), "end": round(min(chunk[-1]["e"] + 0.15, r["end"]), 3),
+                        "start": round(chunk[0]["s"], 3), "end": round(min(chunk[-1]["e"] + 0.15, tl_end), 3),
                         "style": a.style, "override": {}, "auto": "caption"})
                     added += 1
                 chunk = []

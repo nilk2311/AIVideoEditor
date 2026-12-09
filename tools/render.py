@@ -189,6 +189,123 @@ def text_filters(proj: dict, scale: float, W: int, H: int, work: Path) -> list[s
     return out
 
 
+# ------------------------------------------------------------------ overlays
+
+SLIDE = {"slide-up": (0, 0.06), "slide-down": (0, -0.06), "slide-left": (0.08, 0), "slide-right": (-0.08, 0)}
+
+
+def source_size(src: str) -> tuple[int, int]:
+    p = M.resolve_media(src)
+    if p.suffix.lower() in M.IMAGE_EXT:
+        from PIL import Image
+
+        with Image.open(p) as im:
+            return im.size
+    info = probe(p)
+    return info.width, info.height
+
+
+def overlay_layers(o: dict, W: int, H: int, scale: float) -> list[dict]:
+    """One overlay item → drawable layers: optional border box (behind) + the content."""
+    bw = even(float(o["w"]) * W)
+    if o.get("h") is not None:
+        bh = even(float(o["h"]) * H)
+    else:
+        sw, sh = source_size(o["source"])
+        bh = even(bw * sh / max(1, sw))
+    r = int(round(float(o.get("radius") or 0) * scale))
+    src = str(o["source"])
+    kind = "color" if src.startswith("color:") else \
+        "image" if Path(src).suffix.lower() in M.IMAGE_EXT else "video"
+    layers = []
+    b = o.get("border")
+    if b and float(b.get("width") or 0) > 0:
+        t = max(1, int(round(float(b["width"]) * scale)))
+        layers.append({"kind": "color", "color": b.get("color", "white"), "w": bw + 2 * t, "h": bh + 2 * t,
+                       "r": r + t if r else 0})
+    layers.append({"kind": kind, "color": src[6:] if kind == "color" else None, "w": bw, "h": bh, "r": r})
+    return layers
+
+
+def rounded_mask(work: Path, w: int, h: int, r: int) -> str:
+    name = f"mask_{w}x{h}_r{r}.png"
+    if not (work / name).exists():
+        from PIL import Image, ImageDraw
+
+        im = Image.new("L", (w * 4, h * 4), 0)  # supersample for smooth corners
+        ImageDraw.Draw(im).rounded_rectangle([0, 0, w * 4 - 1, h * 4 - 1], radius=r * 4, fill=255)
+        im.resize((w, h), Image.LANCZOS).save(work / name)
+    return name
+
+
+def build_overlay(o: dict, L: dict, cv: str, n_in: int, inputs: list, graph: list,
+                  W: int, H: int, fps: float, total: float, work: Path) -> tuple[int, str]:
+    """Append inputs + filters drawing one overlay layer on top of `cv`. Returns (next input index, label)."""
+    S = float(o["start"])
+    E = min(float(o["end"]), total)
+    dur = E - S
+    if dur <= 0.01:
+        return n_in, cv
+    n = n_in
+    w, h = L["w"], L["h"]
+    if L["kind"] == "color":
+        inputs += ["-f", "lavfi", "-i", f"color=c={color(L['color'])}:s={w}x{h}:r={fps}:d={fnum(dur)}"]
+        chain = ["setpts=PTS-STARTPTS", "format=rgba"]
+    else:
+        src = str(M.resolve_media(o["source"]))
+        if L["kind"] == "image":
+            inputs += ["-loop", "1", "-framerate", fnum(fps), "-t", fnum(dur), "-i", src]
+            chain = ["setpts=PTS-STARTPTS"]
+        else:
+            speed = float(o.get("speed") or 1)
+            inputs += ["-ss", fnum(float(o.get("in") or 0)), "-t", fnum(dur * speed + 0.5), "-i", src]
+            chain = [f"setpts=(PTS-STARTPTS)/{speed}", f"fps={fps}",
+                     f"tpad=stop_mode=clone:stop_duration={fnum(dur)}"]
+        if o.get("h") is None:
+            chain.append(f"scale={w}:{h}")
+        elif o.get("fit") == "contain":
+            chain += [f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2", "format=rgba",
+                      f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"]
+        else:
+            chain.append(f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")
+        chain += ["setsar=1", "format=rgba"]
+    lab = f"[ol{n}]"
+    graph.append(f"[{n}:v]{','.join(chain)}{lab}")
+    n_in += 1
+    if L["r"] > 0:
+        inputs += ["-loop", "1", "-framerate", fnum(fps), "-t", fnum(dur), "-i", rounded_mask(work, w, h, L["r"])]
+        graph.append(f"[{n_in}:v]format=gray[olm{n}];{lab}[olm{n}]alphamerge[olr{n}]")
+        lab = f"[olr{n}]"
+        n_in += 1
+
+    post = []
+    op = float(o.get("opacity", 1))
+    if op < 1:
+        post.append(f"colorchannelmixer=aa={op}")
+    rot = float(o.get("rotate") or 0)
+    if rot:
+        a = f"{rot}*PI/180"
+        post.append(f"rotate={a}:c=none:ow=rotw({a}):oh=roth({a})")
+    anim = o.get("animation", "none")
+    ad = min(float(o.get("anim_duration") or 0.3), dur / 3)
+    if anim != "none":
+        post += [f"fade=t=in:st=0:d={fnum(ad)}:alpha=1", f"fade=t=out:st={fnum(dur - ad)}:d={fnum(ad)}:alpha=1"]
+    post.append(f"setpts=PTS+{fnum(S)}/TB")
+    graph.append(f"{lab}{','.join(post)}[olf{n}]")
+
+    xe, ye = f"{float(o['x']) * W:.1f}-w/2", f"{float(o['y']) * H:.1f}-h/2"
+    if anim in SLIDE:
+        dx, dy = SLIDE[anim]
+        rest = f"(1-if(lt(t,{fnum(S + ad)}),1-pow(1-(t-{fnum(S)})/{fnum(ad)},2),1))"
+        if dx:
+            xe += f"+{dx * W:.1f}*{rest}"
+        if dy:
+            ye += f"+{dy * H:.1f}*{rest}"
+    graph.append(f"{cv}[olf{n}]overlay=x='{xe}':y='{ye}':eof_action=pass"
+                 f":enable='between(t,{fnum(S)},{fnum(E)})'[vov{n}]")
+    return n_in, f"[vov{n}]"
+
+
 # ------------------------------------------------------------------ main render
 
 def render(project: str, preview: bool = False, out: str | None = None, log=print) -> Path:
@@ -256,23 +373,18 @@ def render(project: str, preview: bool = False, out: str | None = None, log=prin
         graph.append(f"{ca}{ta}acrossfade=d={fnum(d)}[xa{g}]")
         cv, ca, cdur = f"[xv{g}]", f"[xa{g}]", cdur + tdur - d
 
-    # ---- video post: colour, LUT, fades, text
-    vpost = []
+    # ---- colour grade of the main track (overlays are drawn on top, ungraded)
+    vpre = []
     if (e := eq_filter(s.get("color"))):
-        vpost.append(e)
+        vpre.append(e)
     lut = (s.get("color") or {}).get("lut")
     if lut:
         lut_src = M.resolve_media(lut)
         shutil.copyfile(lut_src, work / f"lut{lut_src.suffix.lower()}")
-        vpost.append(f"lut3d=file=lut{lut_src.suffix.lower()}")
-    if float(s.get("fade_in") or 0) > 0:
-        vpost.append(f"fade=t=in:st=0:d={fnum(float(s['fade_in']))}")
-    if float(s.get("fade_out") or 0) > 0:
-        fo = float(s["fade_out"])
-        vpost.append(f"fade=t=out:st={fnum(max(0, total - fo))}:d={fnum(fo)}")
-    vpost += text_filters(proj, scale, W, H, work)
-    vpost.append("format=yuv420p")
-    graph.append(f"{cv}{','.join(vpost)}[vout]")
+        vpre.append(f"lut3d=file=lut{lut_src.suffix.lower()}")
+    if vpre:
+        graph.append(f"{cv}{','.join(vpre)}[vgrade]")
+        cv = "[vgrade]"
 
     # ---- audio: main + music/sfx
     inputs = [arg for p in segs for arg in ("-i", str(p))]
@@ -311,6 +423,23 @@ def render(project: str, preview: bool = False, out: str | None = None, log=prin
         apost.append(f"afade=t=out:st={fnum(max(0, total - fo))}:d={fnum(fo)}")
     graph.append(f"{ca}{','.join(apost) or 'anull'}[aout]")
 
+    # ---- overlays (images / videos / colour boxes), in list order = layer order
+    n_in = len(segs) + len(proj["audio"])
+    for o in proj["overlay"]:
+        for layer in overlay_layers(o, W, H, scale):
+            n_in, cv = build_overlay(o, layer, cv, n_in, inputs, graph, W, H, fps, total, work)
+
+    # ---- video post: fades, text
+    vpost = []
+    if float(s.get("fade_in") or 0) > 0:
+        vpost.append(f"fade=t=in:st=0:d={fnum(float(s['fade_in']))}")
+    if float(s.get("fade_out") or 0) > 0:
+        fo = float(s["fade_out"])
+        vpost.append(f"fade=t=out:st={fnum(max(0, total - fo))}:d={fnum(fo)}")
+    vpost += text_filters(proj, scale, W, H, work)
+    vpost.append("format=yuv420p")
+    graph.append(f"{cv}{','.join(vpost)}[vout]")
+
     graph_file = work / "graph.txt"
     graph_file.write_text(";\n".join(graph), encoding="utf-8")
     gflag = ["-/filter_complex", graph_file.name] if ffmpeg_version() >= (7, 0) else \
@@ -320,7 +449,7 @@ def render(project: str, preview: bool = False, out: str | None = None, log=prin
     out_path = Path(out) if out else OUTPUT / (f"{name}_preview.mp4" if preview else f"{name}.mp4")
     out_path = out_path.resolve()
     tmp = out_path.with_name(out_path.stem + ".part.mp4")
-    log(f"  ghép {len(segs)} clip, {len(proj['text'])} text, {len(proj['audio'])} audio → {out_path.name}")
+    log(f"  ghép {len(segs)} clip, {len(proj['overlay'])} overlay, {len(proj['text'])} text, {len(proj['audio'])} audio → {out_path.name}")
     run(inputs + gflag + [
         "-map", "[vout]", "-map", "[aout]", "-t", fnum(total),
         "-c:v", "libx264", "-preset", "ultrafast" if preview else "medium",
